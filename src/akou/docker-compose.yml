@@ -1,0 +1,140 @@
+# ============================================================
+# Akou 1.8.3 for TOS 7 (#1078)
+# - Upstream: https://github.com/GeiserX/akou
+#   (GPL-3.0, see upstream-LICENSE.txt; gh API agrees,
+#   LICENSE text itself settles it. NOTE: the source repo is
+#   GeiserX/akou, NOT drumsergio/akou -- github.com/
+#   drumsergio/akou is a 404. drumsergio is only the Docker
+#   Hub username. The Hub description links GeiserX/akou.)
+#   Image definition is the upstream repo itself (Dockerfile
+#   at the repo root, v1.8.3 tag; the upstream release
+#   workflow .github/workflows/release.yml pushes the image
+#   to Docker Hub drumsergio/akou on every version tag,
+#   linux/amd64 + linux/arm64, never a latest tag -- this is
+#   the official image, not a third-party mirror).
+# - Image: drumsergio/akou:1.8.3 on Docker Hub.
+#   Measured via the Hub + registry APIs on 2026-12-24: amd64
+#   309,732,150 B
+#   sha256:0a3295e8b7379a173c012466050fd95c6815efbd4af42e8cdeda9baf463a8717,
+#   arm64 300,565,834 B
+#   sha256:dccba0ff2c482eba97ef54f4339320145149a3846c0dba7abe9917aaaa79ab7d;
+#   manifest index sha256:bd32b94eb5c7c567e64d771ee004d3fe32acbf8f010bad2da4e546622c3902e1.
+#   The version tag 1.8.3 is pinned; latest does not exist.
+#   The latest GitHub release is v1.8.3 (2026-12-18), so there
+#   is no DRIFT. The repo's last push (2026-12-23) is newer
+#   than the release but carries no newer release tag.
+# - License: GPL-3.0 (LICENSE, 35,149 B,
+#   sha256 3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986).
+# - Single container, one published port: Web UI + API on 8476
+#   inside, 19693 on the NAS (the x-app-meta web port).
+#   Plain HTTP, no TLS (akou has none; a reverse proxy
+#   terminates it). State lives in /data (settings, keys,
+#   jobs) and /models (speech models, fetched on demand).
+#   No external DB or service is required: the server starts
+#   with no models on disk and serves the Web UI; the first
+#   job auto-downloads ~3 GB of speech models from
+#   HuggingFace (each file checked against its pinned
+#   SHA-256). /healthz answers 200 with models_ready false
+#   until the models are ready, so no wrapper and no model
+#   pre-pull is needed (see research §7).
+# - Non-root: the image already runs as USER bun (uid
+#   1000) -- the Dockerfile declares USER bun after
+#   chowning /data and /models to bun:bun at build time,
+#   and the config blob's User is "bun" on both arches.
+#   The compose file still sets user 1000:1000 explicitly
+#   (verify wants it). The stock entrypoint needs NO
+#   bypass: ENTRYPOINT ["akou"] is a shell script that only
+#   execs bun on the CLI (no chown, no user creation, no
+#   privilege operation). The app itself does no chown,
+#   creates no users and writes only under /data and
+#   /models (verified from the v1.8.3 source: serve.ts,
+#   writable.ts, start-warm.ts, api/server.ts, api/guard.ts;
+#   gh code search for chown/setuid//proc). Port 8476 is
+#   non-privileged. The D18 residual risk is the startup
+#   writability probe: if /data or /models is not writable
+#   by uid 1000, the server exits 77 at once with one line
+#   naming the folder and the uid (src/main/server/
+#   writable.ts, serve.ts SV-P12); the package relies on
+#   the TOS installer's chown (Loki #107 precedent). No
+#   wrapper is built: the live-dir fallback wrapper that
+#   caused F2/F8 on Tile38 -2, Pluton -2 and GOFF -3 must
+#   not be newly used. See research/terramaster-apps-1078.md
+#   section 4.
+# - Auth (S4): the API takes per-key access. There is NO
+#   fixed default credential. A key is created in the
+#   running container (akou keys create --name <name>
+#   --scope jobs); it prints the ak_ key and the whsec_
+#   webhook secret once and never again. /healthz and
+#   GET /v1/server need no key by design; job routes need
+#   a key (an unknown path answers 401 before any 404).
+#   The Web UI (served at / in server mode, SV-U1) takes
+#   an admin login; its exact default behaviour is a
+#   Phase G measurement, so the .lang states only that.
+#   LAN-only use; AKOU_BEHIND_PROXY=true is set because
+#   the container binds 0.0.0.0 and server mode refuses
+#   that (exit 78) without it. Disclosed in all 26 langs.
+# - Telemetry (C8): none ever (docs/ux/PRINCIPLES.md: "There
+#   is no telemetry, ever"; the one update check is the
+#   app's, opt-in only and off by default; ONNX telemetry
+#   is switched off in the akou-diarize helper). The only
+#   app-initiated external fetch is the speech-model
+#   download from huggingface.co (about 3 GB on the first
+#   job: Parakeet TDT 0.6B v3 fp32 2,550,960,359 B +
+#   silero-vad 643,854 B + Nemotron 3 Diarization
+#   400,506,656 B + TitaNet small 40,257,283 B =
+#   2,992,368,152 B; Parakeet is CC-BY-4.0). The cloud
+#   speech provider (asr.cloud.*) is off by default and is
+#   NOT enabled in this package; webhooks go only to the
+#   hosts an API key allows. Unused models are auto-deleted
+#   after 30 days (server.models_unused_days) and fetched
+#   again on the next job.
+# - Wyoming (10300) and Bazarr (/v1/asr) are OFF by default
+#   and are NOT enabled in this package, so 10300 is not
+#   published and /v1/asr answers 404.
+# - /tmp is intentionally NOT bind-mounted: the image's own
+#   /tmp stays as it is (the app writes nothing there).
+# - Healthcheck: the image ships a HEALTHCHECK (bun fetching
+#   its own /healthz over loopback: 10s/5s/60s, 3 retries).
+#   The compose healthcheck repeats the same probe with the
+#   same values. No exemption is needed: bun itself is the
+#   probe tool. /healthz needs no auth and returns 200
+#   with models_ready false while no model is on disk, so
+#   a fresh container is healthy before any job; it is 503
+#   only while models download or load, or a job stalls.
+# ============================================================
+version: "3.8"
+
+services:
+  __APP_ID__:
+    image: drumsergio/akou:1.8.3
+    container_name: __APP_ID__
+    restart: unless-stopped
+    user: "1000:1000"
+    environment:
+      - AKOU_BEHIND_PROXY=true
+      - TZ=UTC
+    volumes:
+      - /Volume1/DockerAppData/__APP_ID__/data:/data
+      - /Volume1/DockerAppData/__APP_ID__/models:/models
+    ports:
+      - "19693:8476"
+    # Healthcheck: same probe as the image's built-in
+    # HEALTHCHECK (bun fetching /healthz over loopback,
+    # 10s/5s/60s, 3 retries). /healthz needs no auth and
+    # returns {"ok": true, "version": "1.8.3",
+    # "models_ready": false, ...} on a fresh container with
+    # no models yet, so the container is healthy before any
+    # job; it is 503 only while models download or load, or
+    # a job stalls. No exemption is needed: bun itself is
+    # the probe tool.
+    healthcheck:
+      test: ["CMD", "bun", "-e", "fetch('http://127.0.0.1:8476/healthz').then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 60s
+
+x-app-meta:
+  web:
+    port: 19693
+    protocol: http
